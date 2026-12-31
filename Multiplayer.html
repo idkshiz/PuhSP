@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PSP pass the controller</title>
+<style>
+#bar{position:fixed;top:0;left:0;right:0;z-index:99999;display:none;gap:8px;align-items:center;justify-content:center;background:#000c;padding:4px;font-size:14px}
+#bar button{width:auto;margin:0;padding:4px 12px}
+video{width:100%;background:#000;margin-top:12px}
+:root{--body:#16213a;--face:#22304f;--ink:#eef2fb;--dim:#a9b6d3;--blue:#7fb2ff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--body);color:var(--ink);font:16px/1.5 "Trebuchet MS",Verdana,sans-serif}
+main{max-width:520px;margin:auto;padding:32px 20px}
+h1{font-size:2rem;margin:0 0 4px}
+p{color:var(--dim)}
+label{display:block;margin:20px 0 6px;font-weight:bold}
+select,input,button{width:100%;font:inherit;padding:10px;border-radius:8px;border:1px solid #47598a;background:var(--face);color:var(--ink)}
+button{margin-top:24px;background:var(--blue);color:#0c1630;font-weight:bold;border:0;border-radius:24px;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid #fff}
+#msg{color:#ffd27a}
+#screen{width:100%;height:100vh;display:none}
+</style>
+</head>
+<body>
+<main id="menu">
+  <h1>PSP pass the controller</h1>
+  <p>Pick a game you dumped from your own disc. It stays on your computer.</p>
+  <label for="rom">Game file (.iso, .cso or .pbp)</label>
+  <input type="file" id="rom" accept=".iso,.cso,.pbp">
+  <label for="res">Resolution</label>
+  <select id="res">
+    <option value="480x272">1x, fastest (slow PC)</option>
+    <option value="960x544">2x</option>
+    <option value="1440x816">3x</option>
+    <option value="1920x1088">4x, sharpest</option>
+  </select>
+  <label for="skip">Frame skip</label>
+  <select id="skip">
+    <option value="disabled">Off</option>
+    <option value="1">Skip 1 (try if slow)</option>
+    <option value="2">Skip 2 (choppier)</option>
+  </select>
+  <button id="go" disabled>Start game</button>
+  <p id="msg" role="status"></p>
+  <label for="code">Joining a friend? Enter their code</label>
+  <input id="code" maxlength="6" autocomplete="off">
+  <button id="join">Join friend</button>
+  <video id="view" playsinline controls hidden></video>
+  <div id="keys" hidden><p>Your keys (click one, then press a new key):</p></div>
+  <p>To remap keys or a gamepad, start a game and open <b>Control Settings</b> in the bar at the bottom of the screen.</p>
+</main>
+<div id="bar"><span id="room">Getting a code...</span><button id="give" disabled>Give friend the controller</button></div>
+<div id="screen"><div id="game"></div></div>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const store = {
+  get(k){ try { return localStorage.getItem(k) } catch { return null } },
+  set(k,v){ try { localStorage.setItem(k,v) } catch {} }
+};
+for (const id of ['res','skip']) {
+  const saved = store.get('psp-' + id);
+  if (saved) $(id).value = saved;
+  $(id).onchange = () => store.set('psp-' + id, $(id).value);
+}
+const ready = () => $('go').disabled = !(window.crossOriginIsolated && $('rom').files[0]);
+$('rom').onchange = ready;
+
+if (!window.crossOriginIsolated) {
+  if (location.protocol === 'file:') {
+    $('msg').textContent = 'PSP emulation cannot run from a double-clicked file. Upload index.html and sw.js to a web host such as GitHub Pages.';
+  } else if ('serviceWorker' in navigator) {
+    $('msg').textContent = 'Setting up, the page will reload once.';
+    navigator.serviceWorker.register('sw.js')
+      .then(() => navigator.serviceWorker.ready)
+      .then(() => {
+        let tried = false;
+        try { tried = sessionStorage.getItem('coi'); sessionStorage.setItem('coi','1') } catch { tried = true }
+        if (!tried) location.reload();
+        else $('msg').textContent = 'Setup did not finish. Reload the page; if this stays, use Chrome or Firefox.';
+      })
+      .catch(() => $('msg').textContent = 'Could not load sw.js. Put it in the same folder as index.html.');
+  } else $('msg').textContent = 'This browser cannot run PSP emulation.';
+}
+
+$('go').onclick = () => {
+  const file = $('rom').files[0];
+  $('menu').style.display = 'none';
+  $('screen').style.display = 'block';
+  Object.assign(window, {
+    EJS_player: '#game',
+    EJS_core: 'psp',
+    EJS_threads: true,
+    EJS_gameUrl: file,
+    EJS_gameName: file.name.replace(/\.[^.]+$/, ''),
+    EJS_pathtodata: 'https://cdn.emulatorjs.org/4.2.3/data/',
+    EJS_startOnLoaded: true,
+    EJS_defaultOptions: {
+      ppsspp_internal_resolution: $('res').value,
+      ppsspp_frameskip: $('skip').value
+    }
+  });
+  const s = document.createElement('script');
+  s.src = window.EJS_pathtodata + 'loader.js';
+  s.onerror = () => alert('Could not download the emulator. Check your internet, or whether this network blocks cdn.emulatorjs.org.');
+  document.body.appendChild(s);
+  host();
+};
+
+const PREFIX = 'pspturn-';
+let friend = null, friendHasPad = false;
+// Button names and their RetroPad input numbers
+const PAD = [['Up',4,'ArrowUp'],['Down',5,'ArrowDown'],['Left',6,'ArrowLeft'],['Right',7,'ArrowRight'],
+  ['Cross',0,'KeyX'],['Circle',8,'KeyC'],['Square',1,'KeyZ'],['Triangle',9,'KeyS'],['L',10,'KeyQ'],['R',11,'KeyE'],
+  ['Start',3,'Enter'],['Select',2,'ShiftRight'],['Stick right',16,'KeyL'],['Stick left',17,'KeyJ'],['Stick down',18,'KeyK'],['Stick up',19,'KeyI']];
+const press = (n, down) => window.EJS_emulator?.gameManager?.simulateInput(0, n, down ? (n > 15 ? 0x7fff : 1) : 0);
+const releaseAll = () => PAD.forEach(p => press(p[1], false));
+function setPad(on){
+  friendHasPad = on;
+  releaseAll();
+  $('give').textContent = on ? 'Take the controller back' : 'Give friend the controller';
+  if (friend?.open) friend.send({turn: on});
+}
+function host(){
+  if (!window.Peer) return;
+  const code = Array.from(crypto.getRandomValues(new Uint8Array(6)), b => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
+  const peer = new Peer(PREFIX + code);
+  $('bar').style.display = 'flex';
+  peer.on('open', () => $('room').textContent = 'Friend code: ' + code);
+  peer.on('error', () => $('room').textContent = 'Online link failed. Reload to retry.');
+  peer.on('connection', c => {
+    if (friend?.open) return c.close();
+    friend = c;
+    c.on('open', () => {
+      const emu = window.EJS_emulator;
+      if (!emu?.started) { $('room').textContent = 'Friend joined too early. Ask them to join again.'; return c.close(); }
+      let stream;
+      try { stream = emu.collectScreenRecordingMediaTracks(emu.canvas, 30); } catch {}
+      stream = stream || emu.canvas.captureStream(30);
+      peer.call(c.peer, stream);
+      $('give').disabled = false;
+    });
+    c.on('data', d => { if (friendHasPad && PAD.some(p => p[1] === d.n)) press(d.n, d.down === true); });
+    c.on('close', () => { setPad(false); $('give').disabled = true; });
+  });
+  $('give').onclick = e => { setPad(!friendHasPad); e.target.blur(); };
+}
+
+const binds = {};
+let waiting = null;
+for (const [name, n, def] of PAD) {
+  binds[n] = store.get('psp-key-' + n) || def;
+  const b = document.createElement('button');
+  b.style.marginTop = '6px';
+  b.textContent = name + ': ' + binds[n];
+  b.onclick = () => { waiting = {n, name, b}; b.textContent = name + ': press a key'; };
+  $('keys').appendChild(b);
+}
+let link = null;
+function key(e, down){
+  if (waiting && down) {
+    e.preventDefault();
+    binds[waiting.n] = e.code; store.set('psp-key-' + waiting.n, e.code);
+    waiting.b.textContent = waiting.name + ': ' + e.code; waiting = null; return;
+  }
+  if (!link?.open) return;
+  const hit = PAD.filter(p => binds[p[1]] === e.code);
+  if (hit.length) { e.preventDefault(); if (!e.repeat) hit.forEach(p => link.send({n: p[1], down})); }
+}
+addEventListener('keydown', e => key(e, true));
+addEventListener('keyup', e => key(e, false));
+addEventListener('blur', () => { if (link?.open) PAD.forEach(p => link.send({n: p[1], down: false})); });
+$('join').onclick = () => {
+  const code = $('code').value.trim().toLowerCase();
+  if (!code || !window.Peer) return;
+  $('msg').textContent = 'Connecting...';
+  const peer = new Peer();
+  peer.on('error', () => $('msg').textContent = 'Could not connect. Check the code and try again.');
+  peer.on('open', () => {
+    link = peer.connect(PREFIX + code);
+    link.on('open', () => { $('msg').textContent = 'Connected. Waiting for your turn.'; $('keys').hidden = false; });
+    link.on('data', d => { $('msg').textContent = d.turn ? 'Your turn. You have the controller.' : 'Watching.'; document.activeElement.blur(); });
+    link.on('close', () => $('msg').textContent = 'Disconnected.');
+  });
+  peer.on('call', call => {
+    call.answer();
+    call.on('stream', s => { const v = $('view'); v.hidden = false; v.srcObject = s; v.play().catch(() => { v.muted = true; v.play(); }); });
+  });
+};
+</script>
+</body>
+</html>
